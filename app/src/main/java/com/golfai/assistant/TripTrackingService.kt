@@ -12,7 +12,6 @@ import android.location.LocationManager
 import android.os.Build
 import android.os.IBinder
 import android.os.Looper
-import androidx.core.app.NotificationCompat
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -105,12 +104,22 @@ class TripTrackingService : Service(), LocationListener {
     }
 
     private fun notification(message: String): Notification =
-        NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_menu_mylocation)
-            .setContentTitle("Golf AI 行程记录")
-            .setContentText(message)
-            .setOngoing(true)
-            .build()
+        if (Build.VERSION.SDK_INT >= 26) {
+            Notification.Builder(this, CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.ic_menu_mylocation)
+                .setContentTitle("Golf AI 行程记录")
+                .setContentText(message)
+                .setOngoing(true)
+                .build()
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+                .setSmallIcon(android.R.drawable.ic_menu_mylocation)
+                .setContentTitle("Golf AI 行程记录")
+                .setContentText(message)
+                .setOngoing(true)
+                .build()
+        }
 
     private fun updateNotification(message: String) {
         getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(message))
