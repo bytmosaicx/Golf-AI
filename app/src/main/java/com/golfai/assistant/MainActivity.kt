@@ -9,9 +9,9 @@ import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
-import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.LinearLayout
@@ -26,156 +26,163 @@ class MainActivity : Activity(), LocationListener {
     private lateinit var tripText: TextView
     private lateinit var parkingText: TextView
     private lateinit var locationManager: LocationManager
-    private var lastLocation: Location? = null
-    private var tripStart: Long = 0L
-    private var tripMeters = 0f
-    private var tracking = false
-
+    private var latestLocation: Location? = null
     private val prefs by lazy { getSharedPreferences("golf_ai", Context.MODE_PRIVATE) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         locationManager = getSystemService(LOCATION_SERVICE) as LocationManager
         buildUi()
-        restoreParking()
-        updateTripUi()
-        if (hasLocationPermission()) startLocationUpdates() else requestPermissions(
-            arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION), 100
-        )
+        refreshUi()
+        if (!hasLocationPermission()) {
+            requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION), 100)
+        } else startParkingLocationUpdates()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::tripText.isInitialized) refreshUi()
     }
 
     private fun buildUi() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(36, 42, 36, 28)
+            setPadding(36, 34, 36, 28)
             setBackgroundColor(0xFFF3F5F7.toInt())
         }
-        fun text(value: String, size: Float, color: Int = 0xFF17212B.toInt()): TextView =
-            TextView(this).apply { text = value; textSize = size; setTextColor(color); setPadding(0, 10, 0, 10) }
-        status = text("Golf AI · 正在检查定位权限", 18f)
+        fun label(value: String, size: Float, color: Int = 0xFF17212B.toInt()) =
+            TextView(this).apply { text = value; textSize = size; setTextColor(color); setPadding(0, 9, 0, 9) }
+        status = label("Golf AI · 本地行程管家", 18f)
         root.addView(status)
-        root.addView(text("我的高尔夫", 28f))
-        root.addView(text("行程记录 · 导航辅助 · 停车管理", 14f, 0xFF526170.toInt()))
-        tripText = text("本次行程：尚未开始", 18f)
+        root.addView(label("我的高尔夫", 28f))
+        root.addView(label("行程记录 · 导航辅助 · 停车管理", 14f, 0xFF526170.toInt()))
+        tripText = label("", 17f)
         root.addView(tripText)
-        val start = Button(this).apply { text = "开始记录行程"; setOnClickListener { startTrip() } }
-        root.addView(start, match())
-        val stop = Button(this).apply { text = "结束行程并保存"; setOnClickListener { stopTrip() } }
-        root.addView(stop, match())
-        parkingText = text("最近停车：暂无记录", 16f)
+        addButton(root, "开始后台记录行程") { startTrip() }
+        addButton(root, "结束行程并保存") { stopTrip() }
+        addButton(root, "查看行程历史") { showHistory() }
+        parkingText = label("", 15f)
         root.addView(parkingText)
-        val park = Button(this).apply { text = "保存当前位置为停车位置"; setOnClickListener { saveParking() } }
-        root.addView(park, match())
-        val amap = Button(this).apply { text = "打开高德地图"; setOnClickListener { openMap("amapuri://") } }
-        root.addView(amap, match())
-        val baidu = Button(this).apply { text = "打开百度地图"; setOnClickListener { openMap("bdapp://") } }
-        root.addView(baidu, match())
-        val settings = Button(this).apply { text = "定位权限设置"; setOnClickListener {
+        addButton(root, "保存当前位置为停车位置") { saveParking() }
+        addButton(root, "导航到停车位置") { navigateToParking() }
+        addButton(root, "定位权限设置") {
             startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
-        } }
-        root.addView(settings, match())
-        root.addView(text("提示：首版使用手机 GPS。蓝牙连接不等于车辆正在行驶；自动行程识别和后台持续记录将在后续版本完善。", 13f, 0xFF65717D.toInt()))
+        }
+        root.addView(label("后台记录期间，通知栏会显示 Golf AI。GPS 距离会过滤低精度和异常跳点。自动识别车辆启动/结束仍在开发中。", 13f, 0xFF65717D.toInt()))
         setContentView(root)
     }
 
-    private fun match() = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+    private fun addButton(root: LinearLayout, title: String, action: () -> Unit) {
+        root.addView(Button(this).apply { text = title; setOnClickListener { action() } },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+    }
 
-    private fun hasLocationPermission(): Boolean =
+    private fun hasLocationPermission() =
         checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
-        checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+            checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
 
-    private fun startLocationUpdates() {
+    private fun startParkingLocationUpdates() {
         if (!hasLocationPermission()) return
         try {
-            if (locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-                locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 3000L, 5f, this)
-                status.text = "Golf AI · GPS 定位已启动"
-            } else status.text = "Golf AI · 请开启手机 GPS"
+            locationManager.getLastKnownLocation(LocationManager.GPS_PROVIDER)?.let { latestLocation = it }
+            locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 5000L, 5f, this)
+            status.text = "Golf AI · GPS 已就绪"
         } catch (_: SecurityException) {
-            status.text = "Golf AI · 缺少定位权限"
+            status.text = "Golf AI · 定位权限不足"
+        } catch (_: Exception) {
+            status.text = "Golf AI · 请开启手机 GPS"
         }
     }
 
     override fun onLocationChanged(location: Location) {
-        lastLocation?.let { previous ->
-            if (tracking) {
-                val delta = previous.distanceTo(location)
-                if (delta in 0f..500f) tripMeters += delta
-            }
-        }
-        lastLocation = location
-        if (tracking) updateTripUi()
+        if (!location.hasAccuracy() || location.accuracy <= 50f) latestLocation = location
     }
 
     private fun startTrip() {
         if (!hasLocationPermission()) {
-            Toast.makeText(this, "请先授权定位权限", Toast.LENGTH_LONG).show()
             requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION), 100)
             return
         }
-        tripStart = System.currentTimeMillis()
-        tripMeters = 0f
-        tracking = true
-        updateTripUi()
-        Toast.makeText(this, "已开始手动记录行程", Toast.LENGTH_SHORT).show()
+        if (prefs.getBoolean("tracking", false)) {
+            toast("行程已经在后台记录")
+            refreshUi()
+            return
+        }
+        val intent = Intent(this, TripTrackingService::class.java).setAction(TripTrackingService.ACTION_START)
+        try {
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent) else startService(intent)
+            toast("后台行程记录已启动，请留意通知栏")
+        } catch (e: Exception) {
+            toast("启动失败：请检查定位权限和系统后台限制")
+        }
+        refreshUi()
     }
 
     private fun stopTrip() {
-        if (!tracking) {
-            Toast.makeText(this, "当前没有进行中的行程", Toast.LENGTH_SHORT).show()
+        if (!prefs.getBoolean("tracking", false)) {
+            toast("当前没有正在记录的行程")
             return
         }
-        tracking = false
-        val elapsed = (System.currentTimeMillis() - tripStart) / 1000
-        val record = "${formatTime(tripStart)} - ${formatTime(System.currentTimeMillis())} | ${"%.2f".format(tripMeters / 1000f)} km | ${elapsed / 60} min"
-        val old = prefs.getString("trips", "") ?: ""
-        prefs.edit().putString("trips", (record + "\n" + old).take(12000)).apply()
-        tripText.text = "已保存：${"%.2f".format(tripMeters / 1000f)} km，${elapsed / 60} 分钟"
-        Toast.makeText(this, "行程已保存在手机本地", Toast.LENGTH_SHORT).show()
+        startService(Intent(this, TripTrackingService::class.java).setAction(TripTrackingService.ACTION_STOP))
+        refreshUi()
+        tripText.postDelayed({ refreshUi() }, 500)
+        toast("正在结束并保存行程")
     }
 
-    private fun updateTripUi() {
-        if (!tracking) return
-        val seconds = (System.currentTimeMillis() - tripStart) / 1000
-        tripText.text = "正在记录：${"%.2f".format(tripMeters / 1000f)} km · ${seconds / 60} 分钟"
-    }
-
-    private fun saveParking() {
-        val loc = lastLocation
-        if (loc == null) {
-            Toast.makeText(this, "暂时没有定位，请到室外等待 GPS 定位", Toast.LENGTH_LONG).show()
-            return
-        }
-        prefs.edit().putString("park_lat", loc.latitude.toString())
-            .putString("park_lon", loc.longitude.toString())
-            .putString("park_time", formatTime(System.currentTimeMillis())).apply()
-        restoreParking()
-    }
-
-    private fun restoreParking() {
+    private fun refreshUi() {
+        val tracking = prefs.getBoolean("tracking", false)
+        val km = prefs.getFloat("trip_meters", 0f) / 1000f
+        tripText.text = if (tracking) "行程状态：后台记录中 · %.2f 公里".format(Locale.CHINA, km)
+            else "行程状态：未记录"
         val lat = prefs.getString("park_lat", null)
         val lon = prefs.getString("park_lon", null)
         val time = prefs.getString("park_time", "")
-        parkingText.text = if (lat != null && lon != null) "最近停车：$time\n坐标：$lat, $lon" else "最近停车：暂无记录"
+        parkingText.text = if (lat != null && lon != null) "最近停车：$time\n坐标：$lat, $lon"
+            else "最近停车：暂无记录"
     }
 
-    private fun openMap(uri: String) {
-        val intent = if (uri == "amapuri://") Intent(Intent.ACTION_VIEW, Uri.parse("androidamap://"))
-        else Intent(Intent.ACTION_VIEW, Uri.parse("bdapp://map/"))
-        try { startActivity(intent) }
-        catch (_: Exception) { Toast.makeText(this, "未检测到对应地图，请先安装高德或百度地图", Toast.LENGTH_LONG).show() }
+    private fun saveParking() {
+        val location = latestLocation
+        if (location == null) {
+            toast("还没有可靠 GPS 定位，请在室外等待定位后再保存")
+            return
+        }
+        prefs.edit().putString("park_lat", location.latitude.toString())
+            .putString("park_lon", location.longitude.toString())
+            .putString("park_time", formatTime(System.currentTimeMillis())).apply()
+        refreshUi()
+        toast("停车位置已保存在本机")
+    }
+
+    private fun navigateToParking() {
+        val lat = prefs.getString("park_lat", null)
+        val lon = prefs.getString("park_lon", null)
+        if (lat == null || lon == null) {
+            toast("请先保存停车位置")
+            return
+        }
+        val geo = Uri.parse("geo:$lat,$lon?q=$lat,$lon(我的停车位置)")
+        try { startActivity(Intent.createChooser(Intent(Intent.ACTION_VIEW, geo), "选择地图导航")) }
+        catch (_: Exception) { toast("手机没有可用的地图应用") }
+    }
+
+    private fun showHistory() {
+        val records = prefs.getString("trips", "")?.takeIf { it.isNotBlank() } ?: "还没有保存过行程"
+        android.app.AlertDialog.Builder(this).setTitle("行程历史").setMessage(records)
+            .setPositiveButton("关闭", null).show()
     }
 
     private fun formatTime(time: Long) = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA).format(Date(time))
+    private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_LONG).show()
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == 100 && grantResults.any { it == PackageManager.PERMISSION_GRANTED }) startLocationUpdates()
-        else status.text = "Golf AI · 未获得定位权限，行程定位功能不可用"
+        if (requestCode == 100 && grantResults.any { it == PackageManager.PERMISSION_GRANTED }) startParkingLocationUpdates()
+        else status.text = "Golf AI · 未获得定位权限"
     }
 
     override fun onDestroy() {
-        super.onDestroy()
         try { locationManager.removeUpdates(this) } catch (_: Exception) {}
+        super.onDestroy()
     }
 }
